@@ -21,7 +21,9 @@ docker compose -f docker-compose.yaml  --env-file .dev.env up
 ```
 
 ### prod
-start services with
+merging to `main` deploys to the server
+
+to start services by hand:
 ```bash
 docker compose -f docker-compose.prod.yaml --env-file .prod.env up -d
 ```

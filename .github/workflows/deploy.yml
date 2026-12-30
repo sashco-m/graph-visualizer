@@ -1,0 +1,38 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write # proves to Tailscale which repo and branch this is
+
+# Never cancel a deploy halfway; GitHub keeps only the newest pending one.
+concurrency:
+  group: deploy
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The server is only reachable over Tailscale.
+      - uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_CLIENT_ID }}
+          audience: api.tailscale.com/${{ secrets.TS_CLIENT_ID }}
+          tags: tag:ci
+          ping: sashc-srv
+      # On the server, this key can only run homelab-infra's deploy script for
+      # this repo's app, so there's no command to send.
+      - name: Deploy
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          (umask 077; printf '%s\n' "$DEPLOY_SSH_KEY" > key)
+          echo 'sashc-srv ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA1ZNMLRB6AZgsGFp4mVGGAG2Q43d6CDb2lG3RwhMIOa' > known_hosts
+          ssh -i key -o IdentitiesOnly=yes -o BatchMode=yes -o ServerAliveInterval=30 \
+            -o UserKnownHostsFile=known_hosts -o HostKeyAlias=sashc-srv \
+            "sashc@$(tailscale ip -4 sashc-srv)"
