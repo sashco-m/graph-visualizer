@@ -1,56 +1,72 @@
 import { useEffect, useRef, useState } from "react"
-import type { NodeType } from "./Graph/Graph.dto"
+import type { Expansion, NodeType } from "./Graph/Graph.dto"
 import type { Position } from "vis-network"
+import { fetchExpansion } from "../api"
+
+// don't load anything for nodes the pointer only passes over
+const HOVER_DELAY_MS = 150
 
 interface NodeModalProps {
     node: NodeType | null
     isExpanded: boolean
     numConnections: number
     getDOMPosition: (id: string) => Position
+    countNewNodes: (expansion: Expansion) => number
   }
   
-  const NodeModal = ({ node, isExpanded, numConnections, getDOMPosition }: NodeModalProps) => {
+  const NodeModal = ({ node, isExpanded, numConnections, getDOMPosition, countNewNodes }: NodeModalProps) => {
     const [pos, setPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
     const animationFrame = useRef<number>(-1)
-    const [loading, setLoading] = useState(true)
-    const [expandedAdds, setExpandedAdds] = useState(0)
+    // null while loading or if it could not be loaded
+    const [expandedAdds, setExpandedAdds] = useState<number | null>(null)
+    const [failed, setFailed] = useState(false)
+    const nodeId = node?.id
 
+    // follow the node while the graph moves
     useEffect(() => {
-      if (!node) return
+      if (!nodeId) return
   
       const updatePosition = () => {
-        const position = getDOMPosition(node.id)
-        setPos(position)
+        const { x, y } = getDOMPosition(nodeId)
+        setPos(prev => prev.x === x && prev.y === y ? prev : { x, y })
   
         animationFrame.current = requestAnimationFrame(updatePosition)
       }
   
       updatePosition()
 
-      const getExpandedConnections = async () => {
-        setLoading(true)
-        const nodeData = await fetch(
-            `/api/explore/node-connections/${encodeURIComponent(node.id)}`
-        ).then(res => res.json())
-        setExpandedAdds(nodeData.result)
-        setLoading(false)
-      }
+      return () => cancelAnimationFrame(animationFrame.current)
+    }, [nodeId])
 
-      // show num of connections expected to add
-      if(!isExpanded){
-        getExpandedConnections()
-      }
-  
+    // show num of connections expected to add
+    useEffect(() => {
+      if (!nodeId || isExpanded) return
+
+      setExpandedAdds(null)
+      setFailed(false)
+
+      let stale = false
+      const timer = setTimeout(async () => {
+        try {
+          const expansion = await fetchExpansion(nodeId)
+          if (!stale) setExpandedAdds(countNewNodes(expansion))
+        } catch (err) {
+          console.error("Could not load connections", err)
+          if (!stale) setFailed(true)
+        }
+      }, HOVER_DELAY_MS)
+
       return () => {
-        if (animationFrame.current) cancelAnimationFrame(animationFrame.current)
+        stale = true
+        clearTimeout(timer)
       }
-    }, [node])
+    }, [nodeId, isExpanded, countNewNodes])
   
     if (!node) return null
   
     return (
       <div
-        className="absolute bg-[#333] text-white text-sm rounded-lg shadow-md px-4 py-3 z-50"
+        className="absolute pointer-events-none bg-[#333] text-white text-sm rounded-lg shadow-md px-4 py-3 z-50"
         style={{ left: pos.x + 10, top: pos.y + 10 }}
       >
         <div className="font-semibold">{node.label} - {node.birthYear}</div>
@@ -64,7 +80,7 @@ interface NodeModalProps {
             Expanded
           </div>
         )}
-        { !isExpanded && loading && (
+        { !isExpanded && expandedAdds === null && !failed && (
           <div className="flex justify-center">
             <svg className="text-gray-300 animate-spin" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg"
               width="24" height="24">
@@ -78,7 +94,7 @@ interface NodeModalProps {
             </svg>
           </div>
         )}
-        {!isExpanded && !loading && (
+        {!isExpanded && expandedAdds !== null && (
           <div
             className="mt-2 bg-green-600 text-white px-2 py-1 rounded text-sm"
           >

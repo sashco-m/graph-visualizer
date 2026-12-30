@@ -1,6 +1,6 @@
 services:
   db:
-    image: apache/age:latest
+    image: apache/age:release_PG17_1.6.0 # keep the major version in step with the data
     container_name: imdb-age-db
     environment:
       POSTGRES_USER: ${POSTGRES_USER} 

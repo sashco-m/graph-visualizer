@@ -1,5 +1,5 @@
 import { useContext } from "react"
-import { SettingsContext, tips, type Settings, options } from "../context/SettingsContext"
+import { SettingsContext, tips, type Settings, options, labels, optionLabels } from "../context/SettingsContext"
 
 interface SidebarProps {
     isOpen: boolean
@@ -28,17 +28,18 @@ const Sidebar = ({isOpen}: SidebarProps) => {
             { Object.entries(settings).map(([key, value]) => 
                 <li key={key}>
                     <div>
-                        <h3 className="font-bold">{key}</h3>
+                        <label htmlFor={key} className="font-bold">{labels[key as Settings]}</label>
                         <h4 className="text-sm italic">{tips[key as Settings]}</h4>
                     </div>
                     <select 
+                        id={key}
                         className="border rounded mt-2" 
                         value={value}
                         onChange={(e) => setSetting(key as Settings, parseOptionValue(e.target.value))}
                     >
                         {options[key as Settings].map(o => 
                             <option key={`${key}-${o}`} value={String(o)}>
-                                {`${o}`}
+                                {optionLabels[String(o)]}
                             </option>)}
                     </select>
                 </li>)

@@ -31,14 +31,15 @@ export interface EdgeType {
   id: string
   from: string,
   to:string,
-  year?: number,
   label?: string
-  movieId?: string
-  title?: string
   hidden?: boolean
   length?: number
-  springConstant?: number
   width?: number
+  color?: {
+    color: string,
+    hover: string,
+    highlight: string
+  }
   inCommon?: {
     movieId: string,
     title: string,
@@ -49,8 +50,16 @@ export interface EdgeType {
   }
 }
 
+// response of /explore/expand-node
+export interface Expansion {
+  rootNode: NodeType,
+  // co-stars, with the ids of the movies they share with the root
+  newNodes: NodeType[],
+  movies: Record<string, { title: string, year: number }>
+}
+
 export interface GraphHandle {
-  addData: (nodes: NodeType[], edges: EdgeType[], rootId?: string) => void
+  addData: (expansion: Expansion) => void
   clear: () => void
   getNodeCount: () => number
   getNode: (id: string) => NodeType | null

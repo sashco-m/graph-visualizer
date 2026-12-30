@@ -1,4 +1,3 @@
-import { type Dispatch, type SetStateAction } from "react"
 import type { Actor } from "./ActorAutocomplete/ActorAutocomplete"
 import Autocomplete from "./ActorAutocomplete/Autocomplete"
 import type { NodeType } from "./Graph/Graph.dto"
@@ -30,15 +29,11 @@ const InfoBar = ({
                         onSelect={(actor) => {
                             focusNode(actor.id)
                         }}
-                        onQueryChange={async (query: string, setResults: Dispatch<SetStateAction<Actor[]>>) => {
-                        const allNodes = getNodes()
-                        const matchingNodes = allNodes
+                        onQueryChange={async (query) => getNodes()
                             .filter(n => n.label.toLowerCase().includes(query.toLowerCase()))
                             .slice(0, 10)
-                        
-                        const actors = matchingNodes.map(n => ({id: n.id, name: n.label })) 
-                        setResults(actors)
-                        }}
+                            .map(n => ({ id: n.id, name: n.label }))
+                        }
                         label="search the graph"
                         placeholder=""
                         displayItem={(actor) => actor.name}

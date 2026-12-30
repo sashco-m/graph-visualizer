@@ -8,10 +8,22 @@ export const options: Record<Settings, any[]> = {
     "physicsEngine": ["barnesHut", "forceAtlas2Based"],
 }
 
+export const labels: Record<Settings, string> = {
+    "hideBottomBar": "Hide bottom bar",
+    "physicsEngine": "Physics engine",
+}
+
+export const optionLabels: Record<string, string> = {
+    "true": "Yes",
+    "false": "No",
+    "barnesHut": "Barnes-Hut",
+    "forceAtlas2Based": "ForceAtlas2",
+}
+
     // tooltips
 export const tips: Record<Settings, string> = {
     "hideBottomBar": "Hides the node count/search bar",
-    "physicsEngine": "barnesHut is more stable while forceAtlas2Based flows nicer.",
+    "physicsEngine": "Barnes-Hut is more stable while ForceAtlas2 flows nicer.",
 }
 
 const defaults:Record<Settings, any> = {
