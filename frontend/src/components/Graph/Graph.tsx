@@ -1,9 +1,56 @@
 import { useContext, useEffect, useImperativeHandle, useRef } from "react"
 import { Network } from "vis-network"
 import { DataSet } from "vis-data"
-import { EDGE_WIDTH, OPTIONS, physics_barnesHut, physics_forceAtlas2Based } from "./Graph.options"
-import type { EdgeType, GraphProps, NodeType } from "./Graph.dto"
-import { SettingsContext, type Settings } from "../../context/SettingsContext"
+import { EDGE_HOVER_COLOR, EDGE_WIDTH, OPTIONS, physics_barnesHut, physics_forceAtlas2Based, settleTime } from "./Graph.options"
+import type { EdgeType, Expansion, GraphProps, NodeType } from "./Graph.dto"
+import { SettingsContext } from "../../context/SettingsContext"
+
+const MAX_LABEL_TITLES = 3
+
+const pairId = (a: string, b: string) => [a, b].sort().join('-')
+
+// minimum brightness (relative luminance) to stand out on the dark background
+const MIN_LUMINANCE = 0.15
+
+const luminance = (rgb: number[]) => {
+  const [r, g, b] = rgb.map(v => (v / 255) ** 2.2)
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+// hash a string to a colour, lightened if it would be too dark to see
+const stringToColour = (str: string) => {
+  let hash = 0
+  for (const char of str) {
+    hash = char.charCodeAt(0) + ((hash << 5) - hash)
+  }
+  let rgb = [0, 8, 16].map(shift => (hash >> shift) & 0xff)
+  while (luminance(rgb) < MIN_LUMINANCE) {
+    rgb = rgb.map(v => Math.round(v + (255 - v) * 0.1))
+  }
+  return '#' + rgb.map(v => v.toString(16).padStart(2, '0')).join('')
+}
+
+// one edge per pair of actors, covering every movie they share
+const createEdge = (from: string, to: string, inCommon: NonNullable<EdgeType["inCommon"]>): EdgeType => {
+  const label = inCommon.slice(0, MAX_LABEL_TITLES).map(ic => `${ic.title} - ${ic.year}`)
+  if (inCommon.length > MAX_LABEL_TITLES) {
+    label.push('...', `${inCommon.length - MAX_LABEL_TITLES} more`)
+  }
+
+  return {
+    id: pairId(from, to),
+    from,
+    to,
+    inCommon,
+    label: label.join('\n'),
+    width: EDGE_WIDTH + inCommon.length - 1,
+    color: {
+      color: stringToColour(inCommon[0].movieId),
+      hover: EDGE_HOVER_COLOR,
+      highlight: EDGE_HOVER_COLOR
+    }
+  }
+}
 
 const Graph = ({
   onNodeClick,
@@ -19,154 +66,89 @@ const Graph = ({
   const networkRef = useRef<Network>(null)
   const nodeDS = useRef<DataSet<NodeType, "id">>(new DataSet([]))
   const edgeDS = useRef<DataSet<EdgeType, "id">>(new DataSet([]))
-  const movieToActors = useRef(new Map<string, Set<string>>())
-  // actor pair to edge ID
-  const actorToActor = useRef(new Map<string, string>())
-  
+  // co-stars added so far per movie
+  const movieToActors = useRef(new Map<string, string[]>())
+  const freezeTimer = useRef<number>(undefined)
+
+  // Let the layout move, then freeze it. It rarely settles by itself and
+  // would otherwise keep the CPU busy for as long as the page is open
+  const runPhysics = () => {
+    clearTimeout(freezeTimer.current)
+    networkRef.current?.startSimulation()
+    freezeTimer.current = window.setTimeout(
+      () => networkRef.current?.stopSimulation(),
+      settleTime(nodeDS.current.length)
+    )
+  }
+
   // give ref to the network 
   useImperativeHandle(ref, () => ({
-    addData: (nodes: NodeType[], edges: EdgeType[], rootId?: string) => {
+    addData: ({ rootNode, newNodes, movies }: Expansion) => {
       if(!networkRef.current) return
 
-      // find all the unique added nodes/edges
-      const existingNodeIds = new Set(nodeDS.current.getIds())
-      const existingEdgeIds = new Set(edgeDS.current.getIds())
-      const nodesToAdd = nodes.filter(n => !existingNodeIds.has(n.id))
-      const edgesToAdd = edges.filter(e => !existingEdgeIds.has(e.id))
+      const rootId = rootNode.id
+      const rootExists = !!nodeDS.current.get(rootId)
+      const nodesToAdd = newNodes.filter(n => !nodeDS.current.get(n.id))
 
-      // Add invisible edges to increase attraction between nodes
-      //  in the same movies
-      const pseudoEdges = nodesToAdd.reduce((acc, node) => {
+      const newEdges = newNodes
+        .filter(n => !edgeDS.current.get(pairId(rootId, n.id)))
+        .map(n => createEdge(rootId, n.id, n.movies.map(movieId => ({ movieId, ...movies[movieId] }))))
+
+      // Add invisible edges to increase attraction between nodes in the same
+      //  movies. Linking only part of each cast makes the clusters fall apart
+      const pseudoEdges = new Map<string, EdgeType>()
+      for(const node of nodesToAdd){
         for(const movieId of node.movies){
-          const relatedIds = movieToActors.current.get(movieId) ?? new Set()
-
-          for(const otherId of relatedIds){
-            // Skip if already directly connected
-            const hasRealEdge = edgesToAdd.some(e =>
-              (e.from === node.id && e.to === otherId) ||
-              (e.from === otherId && e.to === node.id)
-            );
-            if (hasRealEdge) continue;
-
-            const pseudoEdgeId = `pseudo-${[node.id, otherId].sort().join('-')}`;
-            if (!edgeDS.current.get(pseudoEdgeId)) {
-              acc.push({
-                id: pseudoEdgeId,
-                from: node.id,
-                to: otherId,
-                hidden: true,
-                length: 40,
-                springConstant: 0.015,
-              });
-            }
+          const cast = movieToActors.current.get(movieId) ?? []
+          for(const otherId of cast){
+            const id = `pseudo-${pairId(node.id, otherId)}`
+            pseudoEdges.set(id, { id, from: node.id, to: otherId, hidden: true, length: 40 })
           }
-
-          // Add this node to the movie mapping
-          if (!movieToActors.current.has(movieId)) {
-            movieToActors.current.set(movieId, new Set());
-          }
-          movieToActors.current.get(movieId)!.add(node.id)
+          cast.push(node.id)
+          movieToActors.current.set(movieId, cast)
         }
-        return acc
-      }, [] as EdgeType[])
-      
-      // concatenate overlapping edges
-      const dedupedEdges: EdgeType[] = []
-      for(const e of edgesToAdd){
-        const key = [e.from, e.to].sort().join('-')
-        if(!actorToActor.current.has(key)){
-          // new edge, add as normal
-          dedupedEdges.push(e)
-          actorToActor.current.set(key, e.id)
-          continue
-        }
-        // old edge, update the existing one
-        const existingEdgeId = actorToActor.current.get(key)! 
-        const isInArr = !!dedupedEdges.find(e => e.id === existingEdgeId)
-        const existingEdge = isInArr ? dedupedEdges.find(e => e.id === existingEdgeId) : edgeDS.current.get(existingEdgeId) 
-        if(!existingEdge){
-          console.error("Can't find edge from map!")
-          dedupedEdges.push(e)
-          continue
-        }
-
-        // don't add the same movie twice
-        if(e.movieId === existingEdge.movieId) continue
-        if(existingEdge.inCommon?.map(ic => ic.movieId).includes(e.movieId!)) continue
-
-        // remove the existing edge if it is in deduped edges
-        if(isInArr){
-          const idxToRemove = dedupedEdges.findIndex(e => e.id === existingEdgeId)
-          dedupedEdges.splice(idxToRemove, 1) 
-        }
-
-        // update label & increase stroke width
-        // TODO merge colours?
-        const newInCommon = (existingEdge.inCommon ?? []).concat({
-          movieId: e.movieId!,
-          title: e.title!,
-          year: e.year!
-        })
-        const newLabel = newInCommon.length > 3 ? 
-          [
-            ...newInCommon.slice(0, 3).map((ic) => `${ic.title} - ${ic.year}`),
-            '...',
-            `${newInCommon.length - 3} more`
-          ]
-          : newInCommon.map((ic) => `${ic.title} - ${ic.year}`)
-
-        dedupedEdges.push({
-          ...existingEdge, 
-          label: newLabel.join('\n'),
-          width: EDGE_WIDTH + (existingEdge?.inCommon?.length ?? 0),
-          font: {
-            multi: true
-          },
-          inCommon: newInCommon
-        })
       }
-      edgeDS.current.update([...pseudoEdges, ...dedupedEdges])
-      //edgesToAdd.push(...pseudoEdges)
-      //edgeDS.current.update(edgesToAdd);
 
-      // add nodes around the root if it exists
-      const rootPosition = rootId ? networkRef.current.getPosition(rootId) : { x:0, y:0 }
-        
-      nodeDS.current.add(nodesToAdd.map(n => ({
+      // nodes grow with the number of movies behind their new edges
+      const degrees = new Map<string, number>()
+      for(const { from, to, inCommon } of newEdges){
+        for(const id of [from, to]){
+          degrees.set(id, (degrees.get(id) ?? 0) + inCommon!.length)
+        }
+      }
+      const grow = (node: NodeType) => {
+        const growth = Math.log(degrees.get(node.id) ?? 1) * 10
+        const size = (node.size ?? 16) + growth
+        return {
+          id: node.id,
+          size,
+          font: { size: (node.font?.size ?? 14) + growth },
+          mass: Math.log(size)
+        }
+      }
+
+      // place nodes around the root if it exists
+      const rootPosition = rootExists ? networkRef.current.getPosition(rootId) : { x:0, y:0 }
+      const added = (rootExists ? nodesToAdd : [rootNode, ...nodesToAdd]).map(n => ({
         ...n,
+        ...grow(n),
         x: rootPosition.x + (Math.random() * 200 - 100),
         y: rootPosition.y + (Math.random() * 200 - 100)
-      })))
+      }))
+      const addedIds = new Set(added.map(n => n.id))
+      const resized = nodeDS.current
+        .get([...degrees.keys()].filter(id => !addedIds.has(id)))
+        .map(grow)
 
-      // update sizes of all nodes 
-      // TODO potentially change to deduped edges
-      const degreeMap = edgesToAdd.reduce((acc, cur) => {
-        acc[cur.from] = (acc[cur.from] || 0) + 1
-        acc[cur.to] = (acc[cur.to] || 0) + 1
-        return acc
-      }, {} as Record<string, number>)
-
-      const nodesToUpdate = Object.entries(degreeMap).reduce((acc, cur) => {
-        const nodeId = cur[0]
-        const degree = cur[1]
-        const curNode = nodeDS.current.get(nodeId) 
-        const size = (curNode?.size ?? 16) + Math.log(degree) * 10
-        acc.push({ 
-          id: cur[0],
-          size,
-          font: {
-            size: (curNode?.font?.size ?? 14) + Math.log(degree) * 10,
-          },
-          mass: Math.log(size)
-        })
-        return acc
-      }, [] as Partial<NodeType>[])
-
-      nodeDS.current.update(nodesToUpdate)
+      nodeDS.current.add(added)
+      nodeDS.current.update(resized)
+      edgeDS.current.update([...pseudoEdges.values(), ...newEdges])
+      runPhysics()
     },
     clear: () => {
       nodeDS.current.clear()
       edgeDS.current.clear()
+      movieToActors.current.clear()
     },
     getNodeCount: () => nodeDS.current.length,
     getNode: (id: string) => nodeDS.current.get(id),
@@ -174,19 +156,17 @@ const Graph = ({
     getNodes: () => nodeDS.current.get(),
     focusNode: (id: string) => {
       networkRef.current?.focus(id, { animation: true, scale: 1.25 })
-      nodeDS.current.update({ id, color: { background: "#66ccff" }})
+      // select it to highlight it, without its edges
+      networkRef.current?.selectNodes([id], false)
     },
     getDOMPosition: (id: string) =>  {
       const canvasPos = networkRef.current?.getPosition(id) ?? { x:0 ,y:0 }
       return networkRef.current?.canvasToDOM(canvasPos) ?? { x: 0, y: 0}
     },
     getNumConnections: (id:string) => {
-      return edgeDS.current.get().reduce((acc, e) => {
-        if(e.to != id && e.from != id) return acc
-        if(e.hidden) return acc
-        acc += 1
-        return acc
-      }, 0)
+      if(!nodeDS.current.get(id)) return 0
+      const edgeIds = (networkRef.current?.getConnectedEdges(id) ?? []) as string[]
+      return edgeDS.current.get(edgeIds).filter(e => !e.hidden).length
       // TODO add back better node remove function
     }
   }));
@@ -204,31 +184,34 @@ const Graph = ({
       OPTIONS 
     )
 
-    // destroy on unmount
-    return () => 
-      networkRef.current!.destroy()
+    // dragging a node wakes the layout up, freeze it again afterwards
+    networkRef.current.on('dragStart', ({ nodes }: { nodes: string[] }) => {
+      if(nodes.length) clearTimeout(freezeTimer.current)
+    })
+    networkRef.current.on('dragEnd', ({ nodes }: { nodes: string[] }) => {
+      if(nodes.length) runPhysics()
+    })
 
+    // destroy on unmount
+    return () => {
+      clearTimeout(freezeTimer.current)
+      networkRef.current!.destroy()
+    }
   }, [])
 
   // update graph options with settings
   useEffect(() => {
     if (!networkRef.current) return
 
-    function getGraphOptions(settings: Record<Settings, any>) {
-      console.log(settings.physicsEngine)
-      return {
-        ...OPTIONS, // base config
-        physics: settings.physicsEngine === "forceAtlas2Based"
-          ? physics_forceAtlas2Based
-          : physics_barnesHut,
-        // more settings? add them here
-      }
-    }
-
-    const updatedOptions = getGraphOptions(settings)
-    networkRef.current.setOptions(updatedOptions)
-     
-  }, [settings])
+    networkRef.current.setOptions({
+      ...OPTIONS, // base config
+      physics: settings.physicsEngine === "forceAtlas2Based"
+        ? physics_forceAtlas2Based
+        : physics_barnesHut,
+      // more settings? add them here
+    })
+    runPhysics()
+  }, [settings.physicsEngine])
 
   // add the click handler
   useEffect(() => {
@@ -278,8 +261,6 @@ const Graph = ({
       if (networkRef.current?.isCluster(nodeId)) return
 
       onNodeBlur(nodeId)
-      // in case the node was focused
-      nodeDS.current.update({ id: nodeId, color: { background: "#ffffff" }})
     }
 
     networkRef.current.on('blurNode', handleBlur);
@@ -326,7 +307,7 @@ const Graph = ({
     return () => 
       networkRef.current?.off('blurEdge', handleBlur)
 
-  }, [onNodeBlur])
+  }, [onEdgeBlur])
 
   return (
     <div

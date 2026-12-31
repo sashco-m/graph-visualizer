@@ -38,6 +38,10 @@ export const DIMMED_FONT_COLOR = "#999999";
 export const NODE_COLOR = "#ffffff";
 export const FONT_COLOR = "#eeeeee";
 export const EDGE_WIDTH = 1.2
+export const EDGE_HOVER_COLOR = "#ffcc00"
+
+// how long the layout may move before it is frozen, larger graphs need longer
+export const settleTime = (nodeCount: number) => Math.min(5_000 + nodeCount * 5, 20_000)
 
 export const OPTIONS = {
     layout: {
@@ -76,8 +80,8 @@ export const OPTIONS = {
     edges: {
         color: {
             color: "#555",
-            highlight: "#ffcc00",
-            hover: "#ffcc00",
+            highlight: EDGE_HOVER_COLOR,
+            hover: EDGE_HOVER_COLOR,
         },
         width: EDGE_WIDTH,
         selectionWidth: 2,
@@ -91,6 +95,10 @@ export const OPTIONS = {
             size: 20,
             color: FONT_COLOR,
             strokeColor: "#000"
+        },
+        // titles are unreadable and slow to draw when zoomed out
+        scaling: {
+            label: { drawThreshold: 14 }
         }
     },
 };
